@@ -255,6 +255,8 @@ export type ChartSeriesMetrics = {
   trafficLight: ConsolidatedGoalCalculation['trafficLight'];
 };
 export type ChartCategoryPoint = {
+  /** Identidad de la serie histórica: code + parentCode + blockCode. */
+  seriesKey: string;
   categoryCode: string;
   parentCode: string;
   blockCode: string;
@@ -284,7 +286,13 @@ export type ChartSeriesMonth = {
 };
 export type ChartSeriesResponse = {
   scope: 'BRANCH' | 'CONSOLIDATED';
-  effectiveScope: DashboardResponse['scope'];
+  effectiveScope: Omit<DashboardResponse['scope'], 'type'> & {
+    type: 'GLOBAL' | 'ACCESSIBLE' | 'FILTERED';
+    /** Alcance anterior al filtro explícito. */
+    baseType: DashboardResponse['scope']['type'];
+    /** Sucursales efectivamente incluidas en esta consulta. */
+    includedCount: number;
+  };
   from: { year: number; month: number };
   to: { year: number; month: number };
   timezone: string;

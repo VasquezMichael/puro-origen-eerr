@@ -1019,6 +1019,9 @@ describe('EP-06A.1 HTTP: Dashboard agregado sin MongoDB ni AppModule', () => {
 
   it('valida query, permisos y filtro consolidado en HTTP', async () => {
     const base = 'scope=CONSOLIDATED&fromYear=2026&fromMonth=9&toYear=2026&toMonth=9';
+    const subset = (await series(`${base}&branchIds=${b1}&branchIds=${b2}`).expect(200)).body;
+    expect(subset.effectiveScope).toMatchObject({ type: 'FILTERED', baseType: 'GLOBAL', authorizedCount: 4, includedCount: 2 });
+    expect(subset.includedBranches).toHaveLength(2);
     await request(app.getHttpServer()).get(`/analytics/charts/series?${base}`).expect(401);
     await series(`${base}&branchIds=${b1}&branchIds=${b1}`).expect(400);
     await series(`${base}&branchId=${b1}`).expect(400);
@@ -1029,5 +1032,6 @@ describe('EP-06A.1 HTTP: Dashboard agregado sin MongoDB ni AppModule', () => {
     await series(`scope=BRANCH&branchId=${b2}&fromYear=2026&fromMonth=9&toYear=2026&toMonth=9`).expect(404);
     const body = (await series(`${base}&branchIds=${b1}`).expect(200)).body;
     expect(body.includedBranches).toEqual([{ branchId: b1, name: 'Centro' }]);
+    expect(body.effectiveScope).toMatchObject({ type: 'FILTERED', baseType: 'ACCESSIBLE', authorizedCount: 1, includedCount: 1 });
   });
 });

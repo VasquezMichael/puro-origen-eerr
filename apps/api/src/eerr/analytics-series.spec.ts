@@ -60,6 +60,12 @@ describe('GRF-01 series históricas', () => {
   const add = (branchId: string, year: number, month: number, income: string | null,
     name?: string, code?: string) => rows.push({ _id: randomUUID(), branchId, year, month,
       revision: 1, structure: storedStructure(structure(income, name, code)) });
+  const moveCategoryToCosts = (row: Row) => {
+    const nodes = row.structure.nodes;
+    const category = nodes.find(node => node.kind === 'CATEGORY')!;
+    category.parentId = nodes.find(node => node.code === ROOTS[1]!.code)!.nodeId;
+    nodes.find(node => node.kind === 'ITEM' && node.parentId === category.parentId)!.position = 1;
+  };
   const run = (input: ChartSeriesQueryDto) => service.series(input, { sub: actor } as never);
 
   it.each([3, 6, 12, 24])('devuelve %i meses explícitos con una consulta de datos y otra de revisión', async months => {
@@ -83,6 +89,7 @@ describe('GRF-01 series históricas', () => {
     await expect(run({ ...query(1, 'CONSOLIDATED'), branchIds: [second] })).rejects.toBeInstanceOf(NotFoundException);
     const result = await run(query(1, 'CONSOLIDATED'));
     expect(result.includedBranches.map(value => value.branchId)).toEqual([first]);
+    expect(result.effectiveScope).toMatchObject({ type: 'ACCESSIBLE', baseType: 'ACCESSIBLE', authorizedCount: 1, includedCount: 1 });
   });
   it('preserva cero, pendiente, renombres y ausencia histórica por code', async () => {
     add(first, 2025, 1, '0.00', 'Ventas antiguas');
@@ -101,6 +108,7 @@ describe('GRF-01 series históricas', () => {
     add(first, 2025, 1, '100.00'); add(second, 2025, 1, '200.00');
     const response = await run({ ...query(1, 'CONSOLIDATED'), branchIds: [first, second] });
     expect(response.includedBranches.map(value => value.branchId)).toEqual([first, second]);
+    expect(response.effectiveScope).toMatchObject({ type: 'FILTERED', baseType: 'GLOBAL', authorizedCount: 2, includedCount: 2 });
     const month = response.months[0]!;
     expect(month.consolidated).toMatchObject({ income: { value: '300.00' }, costs: { value: '80.00' },
       netResult: { value: '180.00' }, netResultPercent: { value: '60.0000' } });
@@ -127,12 +135,35 @@ describe('GRF-01 series históricas', () => {
   });
   it('marca incompatible un mismo code bajo bloques distintos', async () => {
     add(first, 2025, 1, '100.00'); add(second, 2025, 1, '100.00');
-    const nodes = rows[1]!.structure.nodes;
-    const category = nodes.find(node => node.kind === 'CATEGORY')!;
-    category.parentId = nodes.find(node => node.code === ROOTS[1]!.code)!.nodeId;
-    nodes.find(node => node.kind === 'ITEM' && node.parentId === category.parentId)!.position = 1;
+    moveCategoryToCosts(rows[1]!);
     const month = (await run(query(1, 'CONSOLIDATED'))).months[0]!;
-    expect(month.consolidatedCategories[0]).toMatchObject({ categoryCode, status: 'INVALID', value: null });
+    expect(month.consolidatedCategories).toHaveLength(2);
+    expect(month.consolidatedCategories.every(category => category.categoryCode === categoryCode && category.status === 'INVALID' && category.value === null)).toBe(true);
+    expect(month.branches.every(branch => branch.categories.some(category => category.categoryCode === categoryCode && category.status === 'COMPLETE'))).toBe(true);
+  });
+  it('separa dos jerarquías históricas del mismo code sin invalidar meses válidos', async () => {
+    add(first, 2025, 1, '100.00'); add(second, 2025, 1, '200.00');
+    add(first, 2025, 2, '150.00'); add(second, 2025, 2, '250.00');
+    moveCategoryToCosts(rows[2]!); moveCategoryToCosts(rows[3]!);
+    const response = await run({ ...query(2, 'CONSOLIDATED'), branchIds: [first, second] });
+    const january = response.months[0]!.consolidatedCategories;
+    const february = response.months[1]!.consolidatedCategories;
+    expect(january).toHaveLength(2);
+    expect(february).toHaveLength(2);
+    expect(new Set(january.map(category => category.seriesKey)).size).toBe(2);
+    expect(january.find(category => category.status === 'COMPLETE')).toMatchObject({ categoryCode, value: '300.00' });
+    expect(january.find(category => category.status === 'MISSING')).toMatchObject({ categoryCode, value: null });
+    expect(february.find(category => category.status === 'COMPLETE')).toMatchObject({ categoryCode, value: '400.00' });
+    expect(february.find(category => category.status === 'MISSING')).toMatchObject({ categoryCode, value: null });
+    expect(january.find(category => category.status === 'COMPLETE')!.seriesKey)
+      .not.toBe(february.find(category => category.status === 'COMPLETE')!.seriesKey);
+  });
+  it('distingue consolidado global de subconjunto explícito del administrador', async () => {
+    const global = await run(query(1, 'CONSOLIDATED'));
+    const filtered = await run({ ...query(1, 'CONSOLIDATED'), branchIds: [first] });
+    expect(global.effectiveScope).toMatchObject({ type: 'GLOBAL', baseType: 'GLOBAL', authorizedCount: 2, includedCount: 2 });
+    expect(filtered.effectiveScope).toMatchObject({ type: 'FILTERED', baseType: 'GLOBAL', authorizedCount: 2, includedCount: 1, label: 'Consolidado filtrado' });
+    expect(filtered.months[0]!.branches.map(branch => branch.branchId)).toEqual([first]);
   });
   it('responde 409 si cambian las revisiones en ambos intentos', async () => {
     add(first, 2025, 1, '100.00');

@@ -159,6 +159,8 @@ export class AnalyticsService {
       });
       const checkedPrincipal = await this.principal(viewer.sub);
       const checkedAccessible = await this.branches(checkedPrincipal);
+      const accessibleKey = (items: Branch[]) => JSON.stringify([...items].sort((a, b) => a.id.localeCompare(b.id)));
+      if (accessibleKey(accessible) !== accessibleKey(checkedAccessible)) continue;
       const checkedSelected = requested === undefined ? checkedAccessible : requested.map(id => {
         const branch = checkedAccessible.find(candidate => candidate.id.toLowerCase() === id.toLowerCase());
         if (!branch) throw new NotFoundException('Sucursal no disponible');
@@ -167,7 +169,7 @@ export class AnalyticsService {
       const checkedRows = await this.seriesRows(periods, checkedSelected, false);
       if (!periods.every((period, index) => keys[index] === this.sourceKey(period, checkedPrincipal, checkedSelected,
         checkedRows.filter(row => row.year === period.year && row.month === period.month)))) continue;
-      return this.seriesResponse(query, periods, selected, snapshots, keys);
+      return this.seriesResponse(query, periods, selected, accessible.length, snapshots, keys);
     }
     throw new ConflictException({ statusCode: 409, code: 'ANALYTICS_SOURCES_CHANGED', message: 'Cambiaron las fuentes de la serie; actualizá y volvé a intentar' });
   }
@@ -594,10 +596,13 @@ export class AnalyticsService {
     query: ChartSeriesQueryDto,
     periods: EerrPeriod[],
     branches: Branch[],
+    authorizedCount: number,
     snapshots: { period: EerrPeriod; invalid: Set<string>; rows: Row[]; dashboard: DashboardResponse }[],
     keys: string[],
   ): ChartSeriesResponse {
-    const categoryNames = new Map<string, { parentCode: string; blockCode: string; name: string }>();
+    const categoryNames = new Map<string, { categoryCode: string; parentCode: string; blockCode: string; name: string }>();
+    const seriesKey = (code: string, parentCode: string, blockCode: string) =>
+      JSON.stringify([code, parentCode, blockCode]);
     const categoriesByMonth = snapshots.map(snapshot => {
       const byBranch = new Map<string, Map<string, { source: CategoryResult; blockCode: string }>>();
       for (const branch of snapshot.dashboard.branches) {
@@ -616,24 +621,26 @@ export class AnalyticsService {
             if (!ancestor) throw this.invalidSource();
             parent = ancestor.parentCode;
           }
-          data.set(category.code, { source: category, blockCode: parent });
-          if (!categoryNames.has(category.code))
-            categoryNames.set(category.code, { parentCode: category.parentCode, blockCode: parent, name: category.name });
+          const key = seriesKey(category.code, category.parentCode, parent);
+          data.set(key, { source: category, blockCode: parent });
+          if (!categoryNames.has(key))
+            categoryNames.set(key, { categoryCode: category.code, parentCode: category.parentCode, blockCode: parent, name: category.name });
         }
         byBranch.set(branch.branchId, data);
       }
       return byBranch;
     });
-    const codes = [...categoryNames.keys()].sort();
+    const keysByIdentity = [...categoryNames.keys()].sort();
     const months = snapshots.map((snapshot, index) => {
       const dashboard = snapshot.dashboard;
       const branchPoints = dashboard.branches.map(branch => {
         const categoryMap = categoriesByMonth[index]!.get(branch.branchId);
-        const categories: ChartCategoryPoint[] = codes.map(code => {
-          const entry = categoryMap?.get(code);
-          const canonical = categoryNames.get(code)!;
+        const categories: ChartCategoryPoint[] = keysByIdentity.map(key => {
+          const entry = categoryMap?.get(key);
+          const canonical = categoryNames.get(key)!;
           return {
-            categoryCode: code,
+            seriesKey: key,
+            categoryCode: canonical.categoryCode,
             parentCode: entry?.source.parentCode ?? canonical.parentCode,
             blockCode: entry?.blockCode ?? canonical.blockCode,
             name: entry?.source.name ?? canonical.name,
@@ -662,19 +669,22 @@ export class AnalyticsService {
           metrics, categories };
       });
       const consolidated = query.scope === 'CONSOLIDATED' ? dashboard.consolidated : null;
-      const consolidatedCategories: ChartCategoryPoint[] = query.scope === 'CONSOLIDATED' ? codes.map(code => {
-        const present = branchPoints.filter(branch => branch.categories.find(category => category.categoryCode === code)?.status !== 'EXCLUDED');
+      const consolidatedCategories: ChartCategoryPoint[] = query.scope === 'CONSOLIDATED' ? keysByIdentity.map(key => {
+        const canonical = categoryNames.get(key)!;
+        const present = branchPoints.filter(branch => branch.categories.find(category => category.seriesKey === key)?.status !== 'EXCLUDED');
         const values = present.map(branch => {
-          const entry = categoriesByMonth[index]!.get(branch.branchId)?.get(code);
+          const entry = categoriesByMonth[index]!.get(branch.branchId)?.get(key);
           return entry?.source ?? null;
         });
         const result = aggregateCategoryValues(values);
         const identities = present.map(branch => ({ branchId: branch.branchId,
-          entry: categoriesByMonth[index]!.get(branch.branchId)?.get(code) }))
+          entry: categoriesByMonth[index]!.get(branch.branchId)?.get(key) }))
           .filter((value): value is { branchId: string; entry: { source: CategoryResult; blockCode: string } } => value.entry !== undefined);
-        const canonical = categoryNames.get(code)!;
-        const incompatible = identities.some(({ entry }) => entry.blockCode !== identities[0]!.entry.blockCode);
-        return { categoryCode: code, parentCode: identities[0]?.entry.source.parentCode ?? canonical.parentCode,
+        const incompatible = identities.length > 0 && present.some(branch => [...(categoriesByMonth[index]!.get(branch.branchId)?.values() ?? [])]
+          .some(({ source, blockCode }) => source.code === canonical.categoryCode &&
+            seriesKey(source.code, source.parentCode, blockCode) !== key));
+        return { seriesKey: key, categoryCode: canonical.categoryCode,
+          parentCode: identities[0]?.entry.source.parentCode ?? canonical.parentCode,
           blockCode: identities[0]?.entry.blockCode ?? canonical.blockCode,
           name: identities[0]?.entry.source.name ?? canonical.name,
           status: incompatible ? 'INVALID' as const : result.status,
@@ -696,7 +706,17 @@ export class AnalyticsService {
         } : null,
         consolidatedCategories };
     });
-    return { scope: query.scope, effectiveScope: snapshots[0]!.dashboard.scope,
+    const dashboardScope = snapshots[0]!.dashboard.scope;
+    const filtered = query.scope === 'BRANCH' || query.branchIds !== undefined;
+    return { scope: query.scope, effectiveScope: {
+      ...dashboardScope,
+      type: filtered ? 'FILTERED' : dashboardScope.type,
+      baseType: dashboardScope.type,
+      authorizedCount,
+      includedCount: branches.length,
+      label: !filtered ? dashboardScope.label : query.scope === 'BRANCH'
+        ? 'Sucursal seleccionada' : 'Consolidado filtrado',
+    },
       from: periods[0]!, to: periods[periods.length - 1]!, timezone: EERR_TIME_ZONE,
       calculationVersion: CALCULATION_VERSION,
       includedBranches: branches.map(branch => ({ branchId: branch.id, name: branch.name })),
