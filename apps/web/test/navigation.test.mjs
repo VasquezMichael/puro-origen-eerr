@@ -32,7 +32,7 @@ for (const [role, admin, label] of [
     assert.equal(roleLabel(session), label);
     assert.deepEqual(
       navigationItems(admin).map((item) => item.href),
-      admin ? ["/", "/eerr", "/admin/sucursales", "/admin/usuarios"] : ["/", "/eerr"],
+      admin ? ["/", "/analisis-grafico", "/eerr", "/admin/sucursales", "/admin/usuarios"] : ["/", "/analisis-grafico", "/eerr"],
     );
     const html = render(WorkspaceShell, { isAdmin: admin, section: "dashboard", title: "Dashboard", children: React.createElement("h1", null, "Dashboard") });
     assert.equal((html.match(/data-app-shell/g) ?? []).length, 1);
@@ -58,6 +58,7 @@ test("Roles mixtos conservan el alcance por sucursal y no habilitan administraci
 });
 for (const [section, label] of [
   ["dashboard", "Dashboard"],
+  ["charts", "Análisis gráfico"],
   ["eerr", "Estados de resultados"],
   ["branches", "Sucursales"],
   ["users", "Usuarios"],
