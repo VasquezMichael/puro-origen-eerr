@@ -502,6 +502,31 @@ respuesta indica `calculationVersion: 3` y `sourceRevision`; GET no escribe.
 El Punto de Equilibrio y la meta por resultado mantienen la tasa observada
 Costos/Ingresos; el objetivo por margen usa `(Costos + Gastos)/(1 − margen)`.
 
+## GRF-01 — GET /analytics/charts/series
+
+Consulta de solo lectura para series históricas. Requiere sesión. Parámetros:
+
+| Parámetro | Regla |
+| --- | --- |
+| `scope` | `BRANCH` o `CONSOLIDATED` (obligatorio). |
+| `branchId` | ID Mongo de una sucursal legible; obligatorio solo para `BRANCH`. |
+| `branchIds` | Filtro opcional en `CONSOLIDATED`, como parámetros repetidos (`branchIds=id1&branchIds=id2`). Sin CSV, duplicados ni IDs no autorizados. |
+| `fromYear`, `fromMonth`, `toYear`, `toMonth` | Calendario inclusivo del negocio. Año 1–9999, mes 1–12, orden ascendente, máximo 24 meses y fin no posterior al mes actual de Buenos Aires. |
+
+Ejemplo: `GET /analytics/charts/series?scope=CONSOLIDATED&fromYear=2026&fromMonth=8&toYear=2026&toMonth=9&branchIds=111111111111111111111111&branchIds=222222222222222222222222`.
+
+La respuesta contiene `scope`, `effectiveScope`, `from`, `to`, `timezone`, `calculationVersion`, `includedBranches`, `sourceSignature` y `months[]`. `effectiveScope.type` conserva `GLOBAL` para Admin sin filtro y `ACCESSIBLE` para Editor/Lector sin filtro; usa `FILTERED` cuando hay selección explícita, incluso si el solicitante es Admin. `baseType` conserva `GLOBAL` o `ACCESSIBLE`; `authorizedCount` cuenta todas las sucursales autorizadas y `includedCount` solo las seleccionadas. `expectedCount` refleja el primer mes para compatibilidad con el alcance existente; `months[].coverage` es la fuente para la cobertura de cada mes. Por ejemplo, un Admin con cuatro sucursales que filtra dos recibe `{ "type": "FILTERED", "baseType": "GLOBAL", "authorizedCount": 4, "includedCount": 2 }`, nunca `type: GLOBAL`.
+
+Cada mes contiene `year`, `month`, `status`, `coverage`, `sources` (ID de EERR y revisión por sucursal), `branches[]`, `consolidated` y `consolidatedCategories[]`. Cada sucursal incluye sus métricas y categorías. Las métricas usan los objetos `status/value/unit/reason` del motor; `null` nunca se reemplaza por cero. `consolidated` es `null` en perspectiva `BRANCH`. La meta consolidada usa el margen transitorio existente por defecto (20 %), nunca las metas locales. Las sucursales devueltas son exclusivamente las autorizadas y seleccionadas.
+
+Ejemplo reducido de un mes sin EERR: `{ "year": 2026, "month": 8, "status": "MISSING", "branches": [{ "branchId": "...", "status": "NO_EERR", "metrics": null, "categories": [] }], "consolidated": null }`. El objeto real incluye cobertura, fuentes y categorías históricas ausentes. Un mes con EERR completo expone, por ejemplo, `branches[0].metrics.income = { "status": "COMPLETE", "value": "100.00", "unit": "ARS", "reason": null }`. Los estados mensuales son `COMPLETE`, `PARTIAL`, `MISSING`, `INVALID` y `EXCLUDED`; la no calculabilidad de una métrica se expresa en su propio `status: NOT_CALCULABLE` y `reason`, sin convertir todo el mes en inválido.
+
+Las categorías conservan `categoryCode`, `parentCode`, `blockCode` y el nombre histórico de cada fuente. `seriesKey` identifica la combinación de esos tres códigos (serializada como arreglo JSON); es la clave que deben usar los futuros gráficos para alinear puntos entre meses. Si un mismo código cambia de padre o bloque, aparecen dos series: cada una conserva sus meses válidos y marca `MISSING` donde esa identidad no existía. El mero cambio histórico no invalida los datos. Si dos sucursales del mismo mes usan ese código bajo identidades distintas, ambas categorías consolidadas quedan `INVALID` y sin importe, mientras los puntos individuales permanecen válidos. Un importe pendiente/parcial se devuelve con `value: null`. Los ítems archivados son excluidos por el calculation engine. Las categorías con un mismo nombre y códigos distintos permanecen separadas.
+
+La API consulta los EERR activos de los meses solicitados en un lote acotado, calcula con `calculateEerr`, `aggregateEerr` y `calculateConsolidatedGoal`, vuelve a leer permisos/población/revisiones y compara firmas. Reintenta una vez; si no obtiene una vista coherente responde `409 ANALYTICS_SOURCES_CHANGED`. No persiste derivados. Un filtro de sucursal no autorizada responde 404 sin revelar datos.
+
+**Decisiones pendientes para GRF-03/04:** definir si un subtotal de categoría parcialmente cargada debe mostrarse además del estado pendiente; GRF-01 devuelve `null` para evitar que parezca definitivo. El nombre histórico en una categoría consolidada proviene de la primera fuente autorizada en orden estable; un futuro selector visual puede presentar variantes de nombre sin alterar la identidad `seriesKey`.
+
 ## EP-06A.1 — GET /analytics/dashboard
 
 `GET /analytics/dashboard?year=2026&month=9` requiere sesión. Admite solamente

@@ -15,6 +15,7 @@ import { Eerr } from './schemas/eerr.schema.js';
 import { storedStructure } from './schemas/structure.schema.js';
 import { AnalyticsController } from './analytics.controller.js';
 import { AnalyticsService } from './analytics.service.js';
+import { EerrClock } from './eerr-clock.js';
 
 const b1 = '111111111111111111111111';
 const b2 = '222222222222222222222222';
@@ -97,14 +98,18 @@ describe('EP-06A.1 HTTP: Dashboard agregado sin MongoDB ni AppModule', () => {
     request(app.getHttpServer())
       .get(`/analytics/dashboard${query}`)
       .set('Cookie', `${SESSION_COOKIE}=offline`);
+  const series = (query: string) => request(app.getHttpServer())
+    .get(`/analytics/charts/series?${query}`)
+    .set('Cookie', `${SESSION_COOKIE}=offline`);
 
   beforeAll(async () => {
     const model = {
       find: (filter: {
-        year: number;
-        month: number;
+        year?: number;
+        month?: number;
         branchId: { $in: string[] };
         deletedAt: null;
+        $or?: { year: number; month: number }[];
       }) => ({
         select: function () {
           return this;
@@ -117,8 +122,8 @@ describe('EP-06A.1 HTTP: Dashboard agregado sin MongoDB ni AppModule', () => {
           const result = rows
             .filter(
               (row) =>
-                row.year === filter.year &&
-                row.month === filter.month &&
+                (filter.$or?.some(period => row.year === period.year && row.month === period.month) ??
+                  (row.year === filter.year && row.month === filter.month)) &&
                 (filter.deletedAt !== null || row.deletedAt == null) &&
                 filter.branchId.$in.includes(row.branchId),
             )
@@ -156,6 +161,7 @@ describe('EP-06A.1 HTTP: Dashboard agregado sin MongoDB ni AppModule', () => {
       controllers: [AnalyticsController],
       providers: [
         AnalyticsService,
+        { provide: EerrClock, useValue: { now: () => new Date('2026-11-15T12:00:00Z') } },
         Reflector,
         { provide: APP_GUARD, useClass: AuthGuard },
         { provide: getModelToken(Eerr.name), useValue: model },
@@ -1000,5 +1006,32 @@ describe('EP-06A.1 HTTP: Dashboard agregado sin MongoDB ni AppModule', () => {
     ).body;
     expect(consolidated.current.invalidSources).toContain(b1);
     expect(consolidated.metrics.income.absoluteDifference).toBeNull();
+  });
+
+  it('expone la serie HTTP con meses vacíos y métricas del motor', async () => {
+    const body = (await series(`scope=BRANCH&branchId=${b1}&fromYear=2026&fromMonth=8&toYear=2026&toMonth=9`).expect(200)).body;
+    expect(body).toMatchObject({ scope: 'BRANCH', timezone: 'America/Argentina/Buenos_Aires', calculationVersion: 3 });
+    expect(body.months).toHaveLength(2);
+    expect(body.months[0]).toMatchObject({ year: 2026, month: 8, status: 'EXCLUDED' });
+    expect(body.months[1].branches[0].metrics).toMatchObject({ income: { value: '100.00' }, netResult: { value: '40.00' } });
+    expect(writes).toBe(0);
+  });
+
+  it('valida query, permisos y filtro consolidado en HTTP', async () => {
+    const base = 'scope=CONSOLIDATED&fromYear=2026&fromMonth=9&toYear=2026&toMonth=9';
+    const subset = (await series(`${base}&branchIds=${b1}&branchIds=${b2}`).expect(200)).body;
+    expect(subset.effectiveScope).toMatchObject({ type: 'FILTERED', baseType: 'GLOBAL', authorizedCount: 4, includedCount: 2 });
+    expect(subset.includedBranches).toHaveLength(2);
+    await request(app.getHttpServer()).get(`/analytics/charts/series?${base}`).expect(401);
+    await series(`${base}&branchIds=${b1}&branchIds=${b1}`).expect(400);
+    await series(`${base}&branchId=${b1}`).expect(400);
+    await series(`${base}&toMonth=13`).expect(400);
+    await series(`scope=BRANCH&branchId=${b1}&fromYear=2026&fromMonth=9&toYear=2026&toMonth=12`).expect(400);
+    viewer.isAdmin = false;
+    viewer.branchAccesses = [{ branchId: b1, role: BranchRole.READER }];
+    await series(`scope=BRANCH&branchId=${b2}&fromYear=2026&fromMonth=9&toYear=2026&toMonth=9`).expect(404);
+    const body = (await series(`${base}&branchIds=${b1}`).expect(200)).body;
+    expect(body.includedBranches).toEqual([{ branchId: b1, name: 'Centro' }]);
+    expect(body.effectiveScope).toMatchObject({ type: 'FILTERED', baseType: 'ACCESSIBLE', authorizedCount: 1, includedCount: 1 });
   });
 });

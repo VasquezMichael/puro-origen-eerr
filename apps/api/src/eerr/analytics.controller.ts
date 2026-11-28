@@ -6,6 +6,7 @@ import {
   ComparisonPeriodsDto,
   ConsolidatedComparisonDto,
   DashboardQueryDto,
+  ChartSeriesQueryDto,
   EerrMonthDto,
 } from './dto/eerr.dto.js';
 import { AnalyticsService } from './analytics.service.js';
@@ -13,6 +14,11 @@ import { AnalyticsService } from './analytics.service.js';
 @Controller('analytics')
 export class AnalyticsController {
   constructor(private readonly analytics: AnalyticsService) {}
+
+  @Get('charts/series')
+  series(@Query() query: ChartSeriesQueryDto, @Req() request: AuthenticatedRequest) {
+    return this.analytics.series(query, request.user!);
+  }
 
   @Get('dashboard')
   dashboard(
