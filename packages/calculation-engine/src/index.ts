@@ -444,6 +444,21 @@ export function aggregateEerr(
   };
 }
 
+/** Agrega importes de una misma categoría únicamente con cobertura e identidad completas. */
+export function aggregateCategoryValues(
+  categories: readonly (CategoryResult | null)[],
+): { status: "COMPLETE" | "PARTIAL" | "MISSING" | "INVALID"; value: string | null } {
+  if (categories.every((category) => category === null))
+    return { status: "MISSING", value: null };
+  const present = categories.filter((category): category is CategoryResult => category !== null);
+  if (present.some((category) =>
+    category.code !== present[0]!.code || category.parentCode !== present[0]!.parentCode))
+    return { status: "INVALID", value: null };
+  if (present.length !== categories.length || present.some((category) => category.status !== "COMPLETE" || category.value === null))
+    return { status: "PARTIAL", value: null };
+  return { status: "COMPLETE", value: fixed(present.reduce((sum, category) => sum + aggregateCents(category.value!), 0n), 2) };
+}
+
 /** Aplica una meta transitoria a bases agregadas definitivas; nunca usa metas locales. */
 export function calculateConsolidatedGoal(
   aggregate: AggregateCalculation,

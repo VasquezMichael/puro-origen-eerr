@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsInt, IsMongoId, IsOptional, IsString, Matches, Max, Min, ValidateIf } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsIn, IsInt, IsMongoId, IsOptional, IsString, Matches, Max, Min, ValidateIf } from 'class-validator';
 
 export class CreateEerrDto {
   @IsMongoId({ message: 'Identificador de sucursal inválido' })
@@ -86,4 +86,45 @@ export class BranchComparisonDto extends EerrMonthDto {
 export class BranchParamDto {
   @IsMongoId()
   branchId!: string;
+}
+
+/** branchIds se transmite como parámetros repetidos, nunca como CSV. */
+export class ChartSeriesQueryDto {
+  @IsIn(['BRANCH', 'CONSOLIDATED'])
+  scope!: 'BRANCH' | 'CONSOLIDATED';
+
+  @IsOptional()
+  @IsMongoId()
+  branchId?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => typeof value === 'string' ? [value] : value)
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsMongoId({ each: true })
+  branchIds?: string[];
+
+  @Transform(queryInteger)
+  @IsInt()
+  @Min(1)
+  @Max(9999)
+  fromYear!: number;
+
+  @Transform(queryInteger)
+  @IsInt()
+  @Min(1)
+  @Max(12)
+  fromMonth!: number;
+
+  @Transform(queryInteger)
+  @IsInt()
+  @Min(1)
+  @Max(9999)
+  toYear!: number;
+
+  @Transform(queryInteger)
+  @IsInt()
+  @Min(1)
+  @Max(12)
+  toMonth!: number;
 }

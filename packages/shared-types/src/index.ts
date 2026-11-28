@@ -2,6 +2,7 @@ import type { EerrStructure } from "@puro-origen/domain";
 import type { SalesGoalValue } from "@puro-origen/domain";
 import type {
   AggregateCalculation,
+  AggregateMetric,
   ConsolidatedGoalCalculation,
   AnalysisCalculation,
   ComparisonMetric,
@@ -237,6 +238,60 @@ export type DashboardResponse = {
     revision: number | null;
   }[];
   sourceSignature: string;
+};
+
+/** Cada punto conserva estados del motor; null nunca significa importe cero. */
+export type ChartSeriesMetrics = {
+  income: AggregateMetric;
+  costs: AggregateMetric;
+  expenses: AggregateMetric;
+  grossMargin: AggregateMetric;
+  grossMarginPercent: AggregateMetric;
+  netResult: AggregateMetric;
+  netResultPercent: AggregateMetric;
+  breakEvenSales: AggregateMetric;
+  targetSales: AggregateMetric;
+  targetCompliance: AggregateMetric;
+  trafficLight: ConsolidatedGoalCalculation['trafficLight'];
+};
+export type ChartCategoryPoint = {
+  categoryCode: string;
+  parentCode: string;
+  blockCode: string;
+  name: string;
+  status: 'COMPLETE' | 'PARTIAL' | 'PENDING' | 'EMPTY' | 'MISSING' | 'INVALID' | 'EXCLUDED';
+  value: string | null;
+  branchIds: string[];
+};
+export type ChartSeriesBranch = {
+  branchId: string;
+  name: string;
+  eerrId: string | null;
+  revision: number | null;
+  status: DashboardBranch['analysisStatus'] | 'INVALID';
+  metrics: ChartSeriesMetrics | null;
+  categories: ChartCategoryPoint[];
+};
+export type ChartSeriesMonth = {
+  year: number;
+  month: number;
+  status: 'COMPLETE' | 'PARTIAL' | 'MISSING' | 'INVALID' | 'EXCLUDED';
+  coverage: DashboardResponse['coverage'];
+  sources: DashboardResponse['sources'];
+  branches: ChartSeriesBranch[];
+  consolidated: ChartSeriesMetrics | null;
+  consolidatedCategories: ChartCategoryPoint[];
+};
+export type ChartSeriesResponse = {
+  scope: 'BRANCH' | 'CONSOLIDATED';
+  effectiveScope: DashboardResponse['scope'];
+  from: { year: number; month: number };
+  to: { year: number; month: number };
+  timezone: string;
+  calculationVersion: number;
+  includedBranches: { branchId: string; name: string }[];
+  sourceSignature: string;
+  months: ChartSeriesMonth[];
 };
 export type SalesGoalRequest = {
   expectedRevision: number;
