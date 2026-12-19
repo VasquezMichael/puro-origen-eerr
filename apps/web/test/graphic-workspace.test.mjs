@@ -123,7 +123,9 @@ test("ausencia, parcial, cero, negativo y objetivo no calculable conservan tabla
     assert.match(table, /No hay meta configurada/);
     assert.doesNotMatch(table, /NaN|Infinity/);
     assert.equal(ui.dom.window.document.querySelectorAll(".chartCard").length, 3);
-    assert.equal(ui.dom.window.document.querySelectorAll("svg").length, 3);
+    assert.equal(ui.dom.window.document.querySelectorAll('[data-testid="graphic-chart"]').length, 3);
+    assert.equal(ui.dom.window.document.querySelectorAll(".recharts-responsive-container").length, 3);
+    assert.match(ui.dom.window.document.body.textContent, /EERR completos \/ parciales \/ ausentes/);
   } finally { await ui.close(); }
 });
 test("rango personalizado aplica meses inclusivos y rechaza más de 24 sin consultar", { concurrency: false }, async () => {

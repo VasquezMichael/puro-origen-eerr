@@ -1,4 +1,5 @@
 import { businessMonthAt } from "@puro-origen/domain";
+import { compareMetricValues, type ComparisonMetric } from "@puro-origen/calculation-engine";
 import type { ChartSeriesMetrics, ChartSeriesMonth, ChartSeriesResponse } from "@puro-origen/shared-types";
 import { formatDashboardMetric, metricReason, MONTHS, type Period } from "../dashboard-model";
 
@@ -54,6 +55,39 @@ export function matchesSeries(data: ChartSeriesResponse, filter: GraphicFilter):
 export function monthMetrics(month: ChartSeriesMonth, filter: GraphicFilter): ChartSeriesMetrics | null {
   return filter.scope === "CONSOLIDATED" ? month.consolidated : month.branches.find((branch) => branch.branchId === filter.branchId)?.metrics ?? null;
 }
+export function monthStatus(month: ChartSeriesMonth, filter: GraphicFilter): string {
+  return filter.scope === "CONSOLIDATED" ? month.status :
+    month.branches.find((branch) => branch.branchId === filter.branchId)?.status ?? "MISSING";
+}
+export function compareKpi(current: ChartSeriesMonth | undefined, reference: ChartSeriesMonth | undefined,
+  filter: GraphicFilter, key: Exclude<keyof ChartSeriesMetrics, "trafficLight">): ComparisonMetric | null {
+  if (!current || !reference || monthStatus(current, filter) !== "COMPLETE" || monthStatus(reference, filter) !== "COMPLETE") return null;
+  const after = monthMetrics(current, filter)?.[key], before = monthMetrics(reference, filter)?.[key];
+  if (!after || !before || after.status !== "COMPLETE" || before.status !== "COMPLETE" ||
+      after.value === null || before.value === null || after.unit !== before.unit) return null;
+  try { return compareMetricValues(after.value, before.value, after.unit); }
+  catch { return null; }
+}
+export function kpiChangeText(change: ComparisonMetric | null): string | null {
+  if (!change) return null;
+  const signed = (value: string, unit: "ARS" | "PERCENT" = change.unit) => `${value.startsWith("-") || value === "0.00" || value === "0.0000" ? "" : "+"}${formatDashboardMetric(value, unit)}`;
+  if (change.unit === "PERCENT" && change.percentagePointDifference !== null)
+    return `${signed(change.percentagePointDifference).replace(" %", " p.p.")} respecto del mes anterior`;
+  if (change.absoluteDifference === null) return null;
+  const absolute = signed(change.absoluteDifference);
+  return change.relativeVariation !== null ? `${absolute} · ${signed(change.relativeVariation, "PERCENT")} respecto del mes anterior` :
+    `${absolute} · variación porcentual no calculable (referencia no positiva)`;
+}
+export function targetDifferenceText(month: ChartSeriesMonth, filter: GraphicFilter): string | null {
+  if (monthStatus(month, filter) !== "COMPLETE") return null;
+  const metrics = monthMetrics(month, filter);
+  if (!metrics || metrics.income.status !== "COMPLETE" || metrics.targetSales.status !== "COMPLETE" ||
+    metrics.income.value === null || metrics.targetSales.value === null) return null;
+  try {
+    const difference = compareMetricValues(metrics.income.value, metrics.targetSales.value, "ARS").absoluteDifference;
+    return difference === null ? null : `Diferencia ventas − objetivo: ${formatDashboardMetric(difference, "ARS")}`;
+  } catch { return null; }
+}
 export const periodLabel = ({ year, month }: Period) => `${MONTHS[month - 1]} ${year}`;
 export function statusLabel(status: string): string {
   switch (status) {
@@ -74,9 +108,15 @@ export function metricText(metric: ChartSeriesMetrics[keyof ChartSeriesMetrics] 
     `${formatDashboardMetric(metric.value, metric.unit)}${metric.status !== "COMPLETE" ? " · parcial" : ""}`;
   return metric.value;
 }
-/** Number se usa solo para la geometría del SVG; textos y tabla conservan los strings exactos. */
+/** Number se usa solo para el dibujo; textos y tabla conservan los strings exactos. */
 export function plotNumber(value: string | null | undefined): number | null {
   if (value === null || value === undefined || !/^-?\d+\.\d+$/.test(value)) return null;
   const number = Number(value);
-  return Number.isFinite(number) ? number : null;
+  return Number.isFinite(number) && Math.abs(number) <= Number.MAX_SAFE_INTEGER ? number : null;
+}
+export function axisMoney(value: number): string {
+  return `${new Intl.NumberFormat("es-AR", { notation: "compact", maximumFractionDigits: 1 }).format(value).replace(/\u00a0/g, " ")} ARS`;
+}
+export function axisPercent(value: number): string {
+  return `${new Intl.NumberFormat("es-AR", { maximumFractionDigits: 1 }).format(value)} %`;
 }

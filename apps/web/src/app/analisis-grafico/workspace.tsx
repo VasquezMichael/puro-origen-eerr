@@ -6,7 +6,7 @@ import { WorkspaceShell } from "../eerr/workspace-shell";
 import { metricReason, trafficLightLabel } from "../dashboard-model";
 import { roleLabel, type SessionUser } from "../session-model";
 import { LineChart, type PlotSpec } from "./line-chart";
-import { businessMonth, matchesSeries, metricText, monthInput, monthMetrics, parseMonthInput, periodLabel, presetRange, rangeError, seriesQuery, statusLabel, type GraphicFilter, type Preset } from "./graphic-model";
+import { businessMonth, compareKpi, kpiChangeText, matchesSeries, metricText, monthInput, monthMetrics, monthStatus, parseMonthInput, periodLabel, presetRange, rangeError, seriesQuery, statusLabel, type GraphicFilter, type Preset } from "./graphic-model";
 import styles from "./workspace.module.css";
 
 type Branch = { id: string; name: string; active: boolean };
@@ -26,14 +26,15 @@ const targets: PlotSpec[] = [
   { key: "targetSales", label: "Objetivo de ventas", color: "#a06024" },
   { key: "breakEvenSales", label: "Punto de equilibrio", color: "#7256a0" },
 ];
-const indicators: { key: Exclude<keyof ChartSeriesMetrics, "trafficLight">; label: string }[] = [
-  { key: "income", label: "Ingresos" }, { key: "costs", label: "Costos" },
-  { key: "expenses", label: "Gastos" }, { key: "grossMargin", label: "Margen bruto" },
-  { key: "grossMarginPercent", label: "Margen bruto %" },
-  { key: "netResult", label: "Resultado neto" }, { key: "netResultPercent", label: "Margen neto" },
+const indicators: { key: Exclude<keyof ChartSeriesMetrics, "trafficLight">; label: string; priority?: boolean }[] = [
+  { key: "income", label: "Ingresos", priority: true },
+  { key: "netResult", label: "Resultado neto", priority: true },
+  { key: "netResultPercent", label: "Margen neto %", priority: true },
+  { key: "targetSales", label: "Objetivo de ventas", priority: true },
+  { key: "targetCompliance", label: "Cumplimiento", priority: true },
+  { key: "costs", label: "Costos" }, { key: "expenses", label: "Gastos" },
+  { key: "grossMargin", label: "Margen bruto" }, { key: "grossMarginPercent", label: "Margen bruto %" },
   { key: "breakEvenSales", label: "Punto de equilibrio" },
-  { key: "targetSales", label: "Objetivo de ventas" },
-  { key: "targetCompliance", label: "Cumplimiento" },
 ];
 const initialFilter = (): GraphicFilter => {
   const reference = businessMonth(new Date());
@@ -134,6 +135,7 @@ export function GraphicWorkspace({ user }: { user: SessionUser }) {
   const previous = displayed?.months.at(-2);
   const latestMetrics = latest && shownFilter ? monthMetrics(latest, shownFilter) : null;
   const previousMetrics = previous && shownFilter ? monthMetrics(previous, shownFilter) : null;
+  const nonDefinitive = displayed && shownFilter ? displayed.months.filter((month) => monthStatus(month, shownFilter) !== "COMPLETE").length : 0;
   return <WorkspaceShell section="charts" title="Análisis gráfico" role={roleLabel(user)} isAdmin={user.isAdmin}>
     <div className={styles.workspace}>
       <header className={styles.heading}><p className={styles.eyebrow}>Evolución financiera</p><h1>Análisis gráfico</h1><p>Consultá la evolución mensual de los EERR dentro de tu alcance autorizado.</p></header>
@@ -176,32 +178,45 @@ export function GraphicWorkspace({ user }: { user: SessionUser }) {
       {!branches && !branchError && <p>Consultando sucursales autorizadas…</p>}
       {branches?.length === 0 && <p className={styles.empty}>No tenés sucursales accesibles para este análisis.</p>}
       {displayed && shownFilter && <div aria-busy={loading}>
-        <section className={styles.summary}>
-          <div><p className={styles.eyebrow}>Período consultado</p><h2>{periodLabel(displayed.from)} – {periodLabel(displayed.to)}</h2>
+        <section className={styles.summary} aria-label="Cobertura y calidad de datos">
+          <div className={styles.summaryLead}><p className={styles.eyebrow}>Período consultado</p><h2>{periodLabel(displayed.from)} – {periodLabel(displayed.to)}</h2>
             <p>{displayed.effectiveScope.label} · {displayed.effectiveScope.includedCount} de {displayed.effectiveScope.authorizedCount} sucursales autorizadas</p>
-            <p className={styles.small}>Datos con versión de cálculo {displayed.calculationVersion}. Firma de fuentes: {displayed.sourceSignature.slice(0, 12)}…</p></div>
-          {latest && <div><strong>{statusLabel(latest.status)}</strong><p>Cobertura del último mes: {latest.coverage.withEerr} con EERR de {latest.coverage.expected} esperadas; {latest.coverage.complete} completas.</p></div>}
+            <p className={styles.small}>Versión de cálculo {displayed.calculationVersion} · Fuentes {displayed.sourceSignature.slice(0, 12)}…</p></div>
+          {latest && <div className={styles.coverageStats}>
+            <div><span>Sucursales incluidas</span><strong>{displayed.includedBranches.length}</strong></div>
+            <div><span>Esperadas · último mes</span><strong>{latest.coverage.expected}</strong></div>
+            <div><span>EERR completos / parciales / ausentes</span><strong>{latest.coverage.complete} / {Math.max(0, latest.coverage.withEerr - latest.coverage.complete)} / {Math.max(0, latest.coverage.expected - latest.coverage.withEerr)}</strong></div>
+            <div><span>Meses no definitivos</span><strong>{nonDefinitive} de {displayed.months.length}</strong></div>
+          </div>}
+          {latest && monthStatus(latest, shownFilter) !== "COMPLETE" && <p className={styles.coverageWarning}>Resultado {statusLabel(monthStatus(latest, shownFilter)).toLowerCase()}: los indicadores del último mes no son definitivos.</p>}
         </section>
         {shownFilter.scope === "CONSOLIDATED" && <p className={styles.note}>El Objetivo de Venta consolidado es una simulación con el margen predeterminado del 20 %. No suma las metas locales.</p>}
         {latest && <section className={styles.section} aria-label="Indicadores del último mes">
           <h2>Indicadores · {periodLabel(latest)}</h2>
-          <div className={styles.indicators}>{indicators.map(({ key, label }) => <div key={key} className={styles.indicator}>
-            <span>{label}</span><strong>{metricText(latestMetrics?.[key])}</strong>
-            {previous && <small>{periodLabel(previous)}: {metricText(previousMetrics?.[key])}</small>}
-          </div>)}</div>
+          <div className={styles.indicators}>{indicators.map(({ key, label, priority }) => {
+            const change = shownFilter ? compareKpi(latest, previous, shownFilter, key) : null;
+            const changeText = kpiChangeText(change);
+            return <div key={key} className={`${styles.indicator} ${priority ? styles.priority : ""}`}>
+              <span>{label}</span><strong>{metricText(latestMetrics?.[key])}</strong>
+              {latest && monthStatus(latest, shownFilter) !== "COMPLETE" ? <em>{statusLabel(monthStatus(latest, shownFilter))} · dato no definitivo</em> :
+                latestMetrics?.[key]?.status !== "COMPLETE" && <em>{latestMetrics?.[key]?.status === "BLOCKED" ? "Dato pendiente" : "No calculable"}</em>}
+              {previous && <small>{periodLabel(previous)}: {metricText(previousMetrics?.[key])}</small>}
+              {changeText && <small className={styles.delta}>{changeText}</small>}
+            </div>;
+          })}</div>
           {latestMetrics && <p className={styles.traffic}>Semáforo: <strong>{trafficLightLabel(latestMetrics.trafficLight.value)}</strong>{latestMetrics.trafficLight.reason && ` · ${metricReason(latestMetrics.trafficLight.reason)}`}</p>}
         </section>}
         <div className={styles.charts}>
-          <LineChart title="Evolución financiera" months={displayed.months} filter={shownFilter} specs={financial} />
-          <LineChart title="Márgenes" months={displayed.months} filter={shownFilter} specs={margins} />
-          <LineChart title="Ventas y objetivos" months={displayed.months} filter={shownFilter} specs={targets} />
+          <LineChart title="Evolución financiera" months={displayed.months} filter={shownFilter} specs={financial} kind="financial" />
+          <LineChart title="Márgenes" months={displayed.months} filter={shownFilter} specs={margins} kind="margins" />
+          <LineChart title="Ventas y objetivos" months={displayed.months} filter={shownFilter} specs={targets} kind="targets" />
         </div>
         <section className={styles.section} aria-label="Tabla accesible de series mensuales"><h2>Datos mensuales</h2><p>Importes y porcentajes exactos recibidos de la API. Un guion indica ausencia o dato no calculable.</p>
           <div className={styles.tableScroll} tabIndex={0}><table><caption>Serie mensual de {periodLabel(displayed.from)} a {periodLabel(displayed.to)}</caption>
             <thead><tr><th scope="col">Mes</th><th scope="col">Estado</th><th scope="col">Cobertura</th>{indicators.map(({ key, label }) => <th scope="col" key={key}>{label}</th>)}<th scope="col">Semáforo</th></tr></thead>
             <tbody>{displayed.months.map((month) => {
               const metrics = monthMetrics(month, shownFilter);
-              return <tr key={`${month.year}-${month.month}`}><th scope="row">{periodLabel(month)}</th><td>{statusLabel(month.status)}</td><td>{month.coverage.withEerr}/{month.coverage.expected}</td>
+              return <tr key={`${month.year}-${month.month}`}><th scope="row">{periodLabel(month)}</th><td>{statusLabel(monthStatus(month, shownFilter))}</td><td>{month.coverage.withEerr}/{month.coverage.expected}</td>
                 {indicators.map(({ key }) => <td key={key}>{metricText(metrics?.[key])}</td>)}
                 <td>{metrics ? trafficLightLabel(metrics.trafficLight.value) : "—"}</td></tr>;
             })}</tbody></table></div>

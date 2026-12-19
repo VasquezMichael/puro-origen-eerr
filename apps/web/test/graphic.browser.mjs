@@ -1,6 +1,8 @@
 // Chromium con API simulada. Requiere PLAYWRIGHT_MODULE, BROWSER_BINARY y web en 127.0.0.1:3100.
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href);
 const browser = await chromium.launch({ executablePath: process.env.BROWSER_BINARY, headless: true });
@@ -45,6 +47,7 @@ try {
     await page.clock.setFixedTime(new Date("2026-11-15T12:00:00Z"));
     const errors = [], requests = [];
     page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
     await page.route("**/*", async (route) => {
       const request = route.request(), url = new URL(request.url());
       if (url.origin === origin) return route.continue();
@@ -65,13 +68,18 @@ try {
     await page.getByRole("heading", { name: "Análisis gráfico" }).waitFor();
     await page.locator("table tbody tr").first().waitFor();
     assert.equal(await page.locator("table tbody tr").count(), 6);
-    assert.equal(await page.locator('svg[role="group"]').count(), 3);
+    assert.equal(await page.getByTestId("graphic-chart").count(), 3);
+    await page.getByTestId("graphic-chart").first().locator("svg").waitFor();
+    assert.equal(await page.getByTestId("graphic-chart").locator("svg").count(), 3);
+    assert.match(await page.getByTestId("graphic-chart").first().innerText(), /ARS/);
+    assert.match(await page.getByTestId("graphic-chart").nth(1).innerText(), /%/);
     assert.match(await page.locator("main").innerText(), /0,00 ARS[\s\S]*-50,00 ARS/);
     assert.match(await page.locator("table").innerText(), /Sin EERR|Parcial/);
     const geometry = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, viewport: innerWidth,
       table: document.querySelector("table").scrollWidth, tableContainer: document.querySelector("table").parentElement.clientWidth }));
     assert.ok(geometry.page <= geometry.viewport + 1, JSON.stringify(geometry));
     assert.ok(geometry.table > geometry.tableContainer || width >= 1440);
+    if (width === 1440 || width === 390) await page.screenshot({ path: join(tmpdir(), `grf02-dashboard-${width}.png`), fullPage: true });
     await page.getByRole("combobox", { name: "Rango temporal" }).selectOption("3");
     await page.waitForFunction(() => document.querySelectorAll("table tbody tr").length === 3);
     await page.getByRole("radio", { name: "Sucursal individual" }).check();
@@ -83,11 +91,22 @@ try {
     await page.locator("summary").filter({ hasText: "Sucursales incluidas" }).click();
     await page.getByRole("checkbox", { name: "CALLE 3" }).uncheck();
     await page.waitForFunction(() => document.querySelector("main")?.textContent?.includes("2 de 3 sucursales autorizadas"));
-    const point = page.locator('svg[role="group"] circle').first();
+    const point = page.locator('[data-testid="graphic-point"][aria-label^="Gastos,"]').first();
     await point.focus();
     assert.ok(await page.getByTestId("graphic-tooltip").count() > 0);
     await page.keyboard.press("Escape");
+    await page.getByTestId("graphic-tooltip").first().waitFor({ state: "hidden" });
     assert.equal(await page.getByTestId("graphic-tooltip").count(), 0);
+    await point.hover();
+    await page.getByTestId("graphic-tooltip").first().waitFor();
+    const area = await point.boundingBox();
+    assert.ok(area);
+    await page.touchscreen.tap(area.x + area.width / 2, area.y + area.height / 2);
+    assert.ok(await page.getByTestId("graphic-tooltip").count() > 0);
+    await page.getByRole("heading", { name: "Evolución financiera" }).click();
+    await page.getByTestId("graphic-tooltip").first().waitFor({ state: "hidden" });
+    await page.getByRole("checkbox", { name: "Costos" }).uncheck();
+    assert.equal(await page.getByRole("checkbox", { name: "Costos" }).isChecked(), false);
     assert.deepEqual(errors, []);
     assert.ok(requests.every((value) => value.startsWith("GET ")));
     await context.close();

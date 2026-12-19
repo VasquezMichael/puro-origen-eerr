@@ -45,13 +45,39 @@ test("rechaza respuestas antiguas y conserva ceros, negativos y motivos sin reca
   assert.equal(model.plotNumber(null), null);
   assert.equal(model.plotNumber("Infinity"), null);
 });
-test("SVG muestra valores reales, huecos, controles de serie y tooltip accesible", () => {
-  const months = [month(9, "COMPLETE", "0.00"), month(10, "MISSING", null), month(11, "PARTIAL", "-50.00")];
-  const html = renderToStaticMarkup(React.createElement(LineChart, { title: "Evolución financiera", months, filter,
+test("KPI compara importes exactos y márgenes en puntos porcentuales", () => {
+  const previous = month(10, "COMPLETE", "100.00");
+  const current = month(11, "COMPLETE", "120.25");
+  current.consolidated.grossMarginPercent.value = "55.0000";
+  assert.equal(model.compareKpi(current, previous, filter, "income").absoluteDifference, "20.25");
+  assert.equal(model.compareKpi(current, previous, filter, "income").relativeVariation, "20.2500");
+  assert.match(model.kpiChangeText(model.compareKpi(current, previous, filter, "income")), /\+20,25 ARS.*\+20,2500 %/);
+  assert.equal(model.compareKpi(current, previous, filter, "grossMarginPercent").percentagePointDifference, "-5.0000");
+  assert.match(model.kpiChangeText(model.compareKpi(current, previous, filter, "grossMarginPercent")), /-5,0000 p\.p\./);
+});
+test("referencia cero conserva diferencia absoluta y no inventa variación; parcial bloquea comparación", () => {
+  const zero = month(10, "COMPLETE", "0.00");
+  const current = month(11, "COMPLETE", "-50.00");
+  const comparison = model.compareKpi(current, zero, filter, "income");
+  assert.equal(comparison.absoluteDifference, "-50.00");
+  assert.equal(comparison.relativeVariation, null);
+  assert.match(model.kpiChangeText(comparison), /referencia no positiva/);
+  assert.equal(model.compareKpi(month(11, "PARTIAL", "100.00"), zero, filter, "income"), null);
+  assert.equal(model.compareKpi(month(11, "COMPLETE", null), zero, filter, "income"), null);
+  assert.equal(model.axisMoney(1500000), "1,5 M ARS");
+  assert.equal(model.axisPercent(-12.5), "-12,5 %");
+});
+test("tooltip de objetivos muestra diferencia exacta solo con datos definitivos", () => {
+  assert.equal(model.targetDifferenceText(month(11, "COMPLETE", "100.00"), filter), "Diferencia ventas − objetivo: 25,00 ARS");
+  assert.equal(model.targetDifferenceText(month(11, "PARTIAL", "100.00"), filter), null);
+  const unavailable = month(11);
+  unavailable.consolidated.targetSales.value = null;
+  assert.equal(model.targetDifferenceText(unavailable, filter), null);
+});
+test("Recharts reserva una caja estable durante SSR para evitar diferencias de hidratación", () => {
+  const html = renderToStaticMarkup(React.createElement(LineChart, { title: "Evolución financiera", months: [month(11)], filter,
     specs: [{ key: "income", label: "Ingresos", color: "#236b56" }] }));
-  assert.match(html, /<svg/);
-  assert.match(html, /aria-label="Ingresos, Septiembre 2026: 0,00 ARS/);
-  assert.match(html, /aria-label="Ingresos, Noviembre 2026: -50,00 ARS/);
-  assert.doesNotMatch(html, /Octubre 2026: 0,00 ARS|NaN|Infinity/);
-  assert.match(html, /type="checkbox"/);
+  assert.match(html, /recharts-responsive-container/);
+  assert.match(html, /data-kind="financial"/);
+  assert.doesNotMatch(html, /NaN|Infinity/);
 });
